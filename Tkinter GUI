@@ -1,0 +1,282 @@
+cat > app.py << 'PYEOF'
+import tkinter as tk
+from tkinter import filedialog
+from PIL import Image, ImageTk
+
+from models import predict_mobilenet, predict_vit, predict_clip
+
+MODELS = {
+    "MobileNetV2": (predict_mobilenet, "#f38ba8", "CNN . 3.5M params"),
+    "ViT": (predict_vit, "#89b4fa", "Transformer . 86M params"),
+    "CLIP": (predict_clip, "#a6e3a1", "Zero-shot . 151M params"),
+}
+
+BENCH = {
+    "MobileNetV2": {"acc": 66.5, "ms": 95.13, "ips": 10.51, "cr": 72.12, "cw": 39.62, "solo": 2},
+    "ViT":         {"acc": 80.5, "ms": 11.26, "ips": 88.80, "cr": 89.43, "cw": 57.13, "solo": 13},
+    "CLIP":        {"acc": 56.5, "ms": 9.19,  "ips": 108.81, "cr": 64.05, "cw": 41.24, "solo": 6},
+}
+
+BG = "#11111b"
+CARD = "#181825"
+PANEL = "#1e1e2e"
+TEXT = "#cdd6f4"
+MUTED = "#6c7086"
+DIM = "#45475a"
+
+
+class App:
+    def setup(self, root):
+        self.root = root
+        self.image_path = None
+        self.selected = "MobileNetV2"
+        self.buttons = {}
+        self.tabs = {}
+
+        root.title("Vision Model Comparison")
+        root.configure(bg=BG)
+        root.geometry("1020x720")
+        root.minsize(940, 660)
+
+        head = tk.Frame(root, bg=BG)
+        head.pack(fill="x", padx=32, pady=(22, 0))
+
+        tk.Label(head, text="Vision Model Comparison", bg=BG, fg=TEXT,
+                 font=("Helvetica Neue", 23, "bold")).pack(anchor="w")
+        tk.Label(head, text="MobileNetV2  .  ViT  .  CLIP     |     ImageNet-1000",
+                 bg=BG, fg=MUTED, font=("Helvetica Neue", 12)).pack(anchor="w", pady=(2, 0))
+
+        bar = tk.Frame(root, bg=BG)
+        bar.pack(fill="x", padx=32, pady=(18, 0))
+
+        self.tabnames = ["Live Inference", "Benchmark"]
+        self.tabbtn = {}
+        for name in self.tabnames:
+            b = tk.Label(bar, text=name, bg=BG, fg=MUTED, cursor="hand2",
+                         font=("Helvetica Neue", 13, "bold"), padx=4, pady=8)
+            b.pack(side="left", padx=(0, 24))
+            b.bind("<Button-1>", lambda e, n=name: self.show(n))
+            self.tabbtn[name] = b
+
+        tk.Frame(root, bg=CARD, height=1).pack(fill="x", padx=32)
+
+        self.holder = tk.Frame(root, bg=BG)
+        self.holder.pack(fill="both", expand=True, padx=32, pady=18)
+
+        self.build_live()
+        self.build_bench()
+        self.show("Live Inference")
+
+    def show(self, name):
+        for key, frame in self.tabs.items():
+            frame.pack_forget()
+            self.tabbtn[key].configure(fg=MUTED)
+        self.tabs[name].pack(fill="both", expand=True)
+        self.tabbtn[name].configure(fg=TEXT)
+
+    def bar_widget(self, parent, fraction, colour, height=6):
+        track = tk.Frame(parent, bg=CARD, height=height)
+        track.pack(fill="x", pady=(5, 0))
+        track.pack_propagate(False)
+        fill = tk.Frame(track, bg=colour, height=height)
+        fill.place(relwidth=max(min(fraction, 1.0), 0.01), relheight=1)
+
+    def build_live(self):
+        page = tk.Frame(self.holder, bg=BG)
+        self.tabs["Live Inference"] = page
+
+        left = tk.Frame(page, bg=CARD)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 14))
+
+        self.canvas = tk.Label(left, bg=CARD, fg=MUTED, text="No image selected",
+                               font=("Helvetica Neue", 13))
+        self.canvas.pack(fill="both", expand=True, padx=16, pady=16)
+
+        pick = tk.Label(left, text="Choose Image", bg="#585b70", fg=TEXT,
+                        font=("Helvetica Neue", 13, "bold"), pady=12, cursor="hand2")
+        pick.pack(fill="x", padx=16, pady=(0, 16))
+        pick.bind("<Button-1>", lambda e: self.choose())
+
+        right = tk.Frame(page, bg=BG, width=390)
+        right.pack(side="right", fill="both")
+        right.pack_propagate(False)
+
+        tk.Label(right, text="MODEL", bg=BG, fg=MUTED,
+                 font=("Helvetica Neue", 11, "bold")).pack(anchor="w", pady=(0, 8))
+
+        for name, (fn, colour, subtitle) in MODELS.items():
+            card = tk.Frame(right, bg=CARD, cursor="hand2")
+            card.pack(fill="x", pady=4)
+            stripe = tk.Frame(card, bg=CARD, width=4)
+            stripe.pack(side="left", fill="y")
+            inner = tk.Frame(card, bg=CARD)
+            inner.pack(side="left", fill="x", expand=True, padx=14, pady=10)
+            title = tk.Label(inner, text=name, bg=CARD, fg=TEXT,
+                             font=("Helvetica Neue", 14, "bold"))
+            title.pack(anchor="w")
+            sub = tk.Label(inner, text=subtitle, bg=CARD, fg=MUTED,
+                           font=("Helvetica Neue", 10))
+            sub.pack(anchor="w")
+            self.buttons[name] = (card, stripe, inner, title, sub, colour)
+            for w in (card, stripe, inner, title, sub):
+                w.bind("<Button-1>", lambda e, n=name: self.select(n))
+
+        self.run = tk.Label(right, text="Classify", bg="#585b70", fg=TEXT,
+                            font=("Helvetica Neue", 14, "bold"), pady=13, cursor="hand2")
+        self.run.pack(fill="x", pady=(16, 10))
+        self.run.bind("<Button-1>", lambda e: self.classify())
+
+        self.status = tk.Label(right, text="Ready", bg=BG, fg=MUTED,
+                               font=("Helvetica Neue", 11))
+        self.status.pack(anchor="w")
+
+        self.results = tk.Frame(right, bg=BG)
+        self.results.pack(fill="both", expand=True, pady=(14, 0))
+
+        self.select("MobileNetV2")
+
+    def build_bench(self):
+        page = tk.Frame(self.holder, bg=BG)
+        self.tabs["Benchmark"] = page
+
+        tk.Label(page, text="Evaluated on 200 random ImageNet-mini validation images",
+                 bg=BG, fg=MUTED, font=("Helvetica Neue", 12)).pack(anchor="w", pady=(0, 16))
+
+        grid = tk.Frame(page, bg=BG)
+        grid.pack(fill="x")
+
+        for name, (fn, colour, subtitle) in MODELS.items():
+            d = BENCH[name]
+            card = tk.Frame(grid, bg=CARD)
+            card.pack(side="left", fill="both", expand=True, padx=6)
+
+            top = tk.Frame(card, bg=colour, height=3)
+            top.pack(fill="x")
+
+            box = tk.Frame(card, bg=CARD)
+            box.pack(fill="both", expand=True, padx=18, pady=16)
+
+            tk.Label(box, text=name, bg=CARD, fg=TEXT,
+                     font=("Helvetica Neue", 16, "bold")).pack(anchor="w")
+            tk.Label(box, text=subtitle, bg=CARD, fg=MUTED,
+                     font=("Helvetica Neue", 10)).pack(anchor="w", pady=(0, 14))
+
+            tk.Label(box, text=str(d["acc"]) + "%", bg=CARD, fg=colour,
+                     font=("Helvetica Neue", 30, "bold")).pack(anchor="w")
+            tk.Label(box, text="top-1 accuracy", bg=CARD, fg=MUTED,
+                     font=("Helvetica Neue", 10)).pack(anchor="w")
+            self.bar_widget(box, d["acc"] / 100.0, colour, height=5)
+
+            tk.Frame(box, bg=PANEL, height=1).pack(fill="x", pady=14)
+
+            for label, value in [
+                ("inference", str(d["ms"]) + " ms"),
+                ("throughput", str(d["ips"]) + " img/s"),
+                ("conf. when right", str(d["cr"]) + "%"),
+                ("conf. when wrong", str(d["cw"]) + "%"),
+                ("solved alone", str(d["solo"]) + " images"),
+            ]:
+                row = tk.Frame(box, bg=CARD)
+                row.pack(fill="x", pady=3)
+                tk.Label(row, text=label, bg=CARD, fg=MUTED,
+                         font=("Helvetica Neue", 11)).pack(side="left")
+                tk.Label(row, text=value, bg=CARD, fg=TEXT,
+                         font=("Helvetica Neue", 11, "bold")).pack(side="right")
+
+        foot = tk.Frame(page, bg=CARD)
+        foot.pack(fill="x", pady=(20, 0), padx=6)
+        inner = tk.Frame(foot, bg=CARD)
+        inner.pack(fill="x", padx=18, pady=14)
+
+        tk.Label(inner, text="MODEL AGREEMENT", bg=CARD, fg=MUTED,
+                 font=("Helvetica Neue", 11, "bold")).pack(anchor="w", pady=(0, 10))
+
+        stats = [("86", "all three correct"), ("64", "two correct"),
+                 ("21", "one correct"), ("29", "all three wrong")]
+        line = tk.Frame(inner, bg=CARD)
+        line.pack(fill="x")
+        for value, label in stats:
+            cell = tk.Frame(line, bg=CARD)
+            cell.pack(side="left", fill="x", expand=True)
+            tk.Label(cell, text=value, bg=CARD, fg=TEXT,
+                     font=("Helvetica Neue", 20, "bold")).pack(anchor="w")
+            tk.Label(cell, text=label, bg=CARD, fg=MUTED,
+                     font=("Helvetica Neue", 10)).pack(anchor="w")
+
+        tk.Label(inner,
+                 text="Of the 29 shared failures, most were near-duplicate ImageNet classes "
+                      "(toy poodle vs miniature poodle) or images containing several objects.",
+                 bg=CARD, fg=MUTED, font=("Helvetica Neue", 11),
+                 wraplength=880, justify="left").pack(anchor="w", pady=(12, 0))
+
+    def select(self, name):
+        self.selected = name
+        for key, (card, stripe, inner, title, sub, colour) in self.buttons.items():
+            active = key == name
+            bg = PANEL if active else CARD
+            card.configure(bg=bg)
+            inner.configure(bg=bg)
+            title.configure(bg=bg, fg=colour if active else TEXT)
+            sub.configure(bg=bg)
+            stripe.configure(bg=colour if active else bg)
+        self.run.configure(bg=MODELS[name][1], fg=BG)
+
+    def choose(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.webp")])
+        if not path:
+            return
+        self.image_path = path
+        img = Image.open(path).convert("RGB")
+        img.thumbnail((470, 410))
+        self.photo = ImageTk.PhotoImage(img)
+        self.canvas.configure(image=self.photo, text="")
+        self.status.configure(text=path.split("/")[-1])
+
+    def classify(self):
+        if not self.image_path:
+            self.status.configure(text="Choose an image first")
+            return
+
+        name = self.selected
+        fn, colour, ignore = MODELS[name]
+
+        self.status.configure(text="Running " + name + " ...")
+        self.root.update()
+
+        preds, seconds = fn(self.image_path)
+
+        for w in self.results.winfo_children():
+            w.destroy()
+
+        head = tk.Frame(self.results, bg=BG)
+        head.pack(fill="x", pady=(0, 12))
+        tk.Label(head, text="RESULTS", bg=BG, fg=MUTED,
+                 font=("Helvetica Neue", 11, "bold")).pack(side="left")
+        tk.Label(head, text=str(round(seconds * 1000, 1)) + " ms", bg=BG, fg=colour,
+                 font=("Helvetica Neue", 11, "bold")).pack(side="right")
+
+        for rank, (label, conf) in enumerate(preds, start=1):
+            block = tk.Frame(self.results, bg=BG)
+            block.pack(fill="x", pady=(0, 14))
+            row = tk.Frame(block, bg=BG)
+            row.pack(fill="x")
+            shown = label if len(label) < 25 else label[:23] + ".."
+            tk.Label(row, text=str(rank) + "  " + shown, bg=BG,
+                     fg=TEXT if rank == 1 else MUTED,
+                     font=("Helvetica Neue", 13 if rank == 1 else 12,
+                           "bold" if rank == 1 else "normal")).pack(side="left")
+            tk.Label(row, text=str(round(conf * 100, 1)) + "%", bg=BG,
+                     fg=colour if rank == 1 else MUTED,
+                     font=("Helvetica Neue", 13 if rank == 1 else 12,
+                           "bold")).pack(side="right")
+            self.bar_widget(block, conf, colour if rank == 1 else DIM)
+
+        self.status.configure(text="Done . " + name)
+
+
+root = tk.Tk()
+app = App()
+app.setup(root)
+root.mainloop()
+PYEOF
