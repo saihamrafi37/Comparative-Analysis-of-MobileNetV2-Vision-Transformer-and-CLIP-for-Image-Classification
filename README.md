@@ -1,0 +1,2 @@
+# Comparative-Analysis-of-MobileNetV2-Vision-Transformer-and-CLIP-for-Image-Classification
+This project compares three image classification models: MobileNetV2 (CNN), ViT-Base/16 (Vision Transformer), and CLIP ViT-B/32 (Vision-Language Model). Using 200 ImageNet validation images, their accuracy, speed, confidence, and errors were analysed. A Tkinter app also allows users to test images and view the top three predictions.
